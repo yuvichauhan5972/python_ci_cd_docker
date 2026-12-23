@@ -1,4 +1,4 @@
-
+```yaml
 name: Python Docker EC2 Deployment
 
 on:
@@ -11,36 +11,19 @@ permissions:
   contents: read
 
 jobs:
-  build-and-deploy:
+  deploy:
+    name: Deploy Python App to EC2
     runs-on: ubuntu-latest
 
     steps:
-      # 1. Checkout GitHub repository
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      # 2. Setup Docker Buildx
-      - name: Setup Docker Buildx
-        uses: docker/setup-buildx-action@v3
+      - name: Install SSH Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y openssh-client rsync
 
-      # 3. Login to Docker Hub
-      - name: Login to Docker Hub
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      # 4. Build and Push Docker Image
-      - name: Build and Push Docker Image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          push: true
-          tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/python-docker-ec2-cicd:latest
-            ${{ secrets.DOCKERHUB_USERNAME }}/python-docker-ec2-cicd:${{ github.sha }}
-
-      # 5. Configure SSH
       - name: Configure SSH
         env:
           EC2_HOST: ${{ secrets.EC2_HOST }}
@@ -51,67 +34,83 @@ jobs:
           mkdir -p ~/.ssh
           chmod 700 ~/.ssh
 
-          if [ -z "$EC2_HOST" ] || [ -z "$EC2_SSH_KEY" ]; then
-            echo "EC2_HOST or EC2_SSH_KEY secret is empty"
-            exit 1
-          fi
-
-          printf '%s\n' "$EC2_SSH_KEY" | tr -d '\r' > ~/.ssh/id_rsa
+          printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/id_rsa
           chmod 600 ~/.ssh/id_rsa
 
           ssh-keygen -y -f ~/.ssh/id_rsa > /dev/null
 
-          ssh-keyscan -T 10 -H "$EC2_HOST" >> ~/.ssh/known_hosts
+          ssh-keyscan -H "$EC2_HOST" >> ~/.ssh/known_hosts
 
-      # 6. Test EC2 SSH Connection
       - name: Test EC2 Connection
         env:
           EC2_HOST: ${{ secrets.EC2_HOST }}
         run: |
           ssh -i ~/.ssh/id_rsa \
-            -o IdentitiesOnly=yes \
             -o StrictHostKeyChecking=yes \
-            -o ConnectTimeout=15 \
-            ubuntu@"$EC2_HOST" "echo EC2 SSH connection successful"
+            ubuntu@$EC2_HOST \
+            "echo SSH connection successful"
 
-      # 7. Deploy Python Application Using Docker
-      - name: Deploy Using Docker
-        env:
-          EC2_HOST: ${{ secrets.EC2_HOST }}
-          IMAGE_NAME: ${{ secrets.DOCKERHUB_USERNAME }}/python-docker-ec2-cicd
-        run: |
-          set -e
-
-          ssh -i ~/.ssh/id_rsa \
-            -o IdentitiesOnly=yes \
-            -o StrictHostKeyChecking=yes \
-            ubuntu@"$EC2_HOST" \
-            "sudo docker pull ${IMAGE_NAME}:latest && \
-             sudo docker stop python-docker-app || true"
-
-          ssh -i ~/.ssh/id_rsa \
-            -o IdentitiesOnly=yes \
-            -o StrictHostKeyChecking=yes \
-            ubuntu@"$EC2_HOST" \
-            "sudo docker rm -f python-docker-app 2>/dev/null || true"
-
-          ssh -i ~/.ssh/id_rsa \
-            -o IdentitiesOnly=yes \
-            -o StrictHostKeyChecking=yes \
-            ubuntu@"$EC2_HOST" \
-            "sudo docker run -d \
-             --name python-docker-app \
-             --restart unless-stopped \
-             -p 80:5000 \
-             ${IMAGE_NAME}:latest"
-
-      # 8. Verify Deployment
-      - name: Verify Deployment
+      - name: Copy Python Project
         env:
           EC2_HOST: ${{ secrets.EC2_HOST }}
         run: |
-          ssh -i ~/.ssh/id_rsa \
-            -o IdentitiesOnly=yes \
-            -o StrictHostKeyChecking=yes \
-            ubuntu@"$EC2_HOST" \
-            "sudo docker ps"
+          ssh -i ~/.ssh/id_rsa ubuntu@$EC2_HOST \
+            "mkdir -p /home/ubuntu/python-docker-project"
+
+          rsync -avz --delete \
+            --exclude='.git' \
+            --exclude='.github' \
+            --exclude='venv' \
+            --exclude='.venv' \
+            --exclude='__pycache__' \
+            --exclude='.env' \
+            -e "ssh -i ~/.ssh/id_rsa" \
+            ./ ubuntu@$EC2_HOST:/home/ubuntu/python-docker-project/
+
+      - name: Build and Deploy Docker
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+        run: |
+          ssh -i ~/.ssh/id_rsa ubuntu@$EC2_HOST << 'EOF'
+            set -e
+
+            cd /home/ubuntu/python-docker-project
+
+            echo "Building Docker image..."
+
+            sudo docker build -t python-docker-project:latest .
+
+            echo "Stopping previous container..."
+
+            sudo docker stop python-docker-project || true
+
+            echo "Removing previous container..."
+
+            sudo docker rm python-docker-project || true
+
+            echo "Starting new container..."
+
+            sudo docker run -d \
+              --name python-docker-project \
+              --restart unless-stopped \
+              -p 5000:5000 \
+              python-docker-project:latest
+
+            echo "Checking deployment..."
+
+            sudo docker ps
+
+            echo "Deployment completed successfully!"
+          EOF
+
+      - name: Verify Application
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+        run: |
+          sleep 5
+
+          ssh -i ~/.ssh/id_rsa ubuntu@$EC2_HOST \
+            "sudo docker ps --filter name=python-docker-project"
+
+          echo "Python Docker deployment successful!"
+```
