@@ -1,0 +1,51 @@
+name: Deploy Python Docker Project
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Configure SSH
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$EC2_KEY" > ~/.ssh/ec2.pem
+          chmod 600 ~/.ssh/ec2.pem
+          ssh-keyscan -H "$EC2_HOST" >> ~/.ssh/known_hosts
+
+      - name: Copy Python Project
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+        run: |
+          ssh -i ~/.ssh/ec2.pem ubuntu@"$EC2_HOST" \
+            "mkdir -p ~/python-project"
+
+          rsync -avz --delete \
+            -e "ssh -i ~/.ssh/ec2.pem" \
+            --exclude='.git' \
+            ./ ubuntu@"$EC2_HOST":~/python-project/
+
+      - name: Deploy Using Docker
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+        run: |
+          ssh -i ~/.ssh/ec2.pem ubuntu@"$EC2_HOST" << 'EOF'
+            set -e
+            cd ~/python-project
+            docker build -t python-project .
+            docker stop python-app || true
+            docker rm python-app || true
+            docker run -d --name python-app --restart always python-project
+            docker logs --tail 10 python-app
+          EOF
