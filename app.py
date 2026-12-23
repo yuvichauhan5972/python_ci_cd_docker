@@ -1,9 +1,9 @@
-import time
+from flask import Flask
+app = Flask(__name__)
 
-print("================================")
-print(" Welcome to Python EC2 Project")
-print("================================")
+@app.route('/')
+def home():
+    return "Welcome to Python EC2 Project! Deploy Successful!"
 
-while True:
-    print("Python application is running...")
-    time.sleep(10)
+if __name__ == '__main__':
+    app.run(host='0.0.0.0', port=5000)
